@@ -9,6 +9,7 @@ import { activationPrompt, activatorSystemPrompt, availableToolsPrompts, escapeX
 function policy(overrides: Partial<ToolPolicy> = {}): ToolPolicy {
   return {
     basicTools: ['read'],
+    bypassProviders: [],
     requireApproval: true,
     autoGroupMcp: true,
     groups: [],

@@ -2,12 +2,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { ToolPolicy } from './shared'
-import type { ActivationCatalog } from './types'
+import type { ActivationCatalog, ProviderOption } from './types'
 import { buildToolCatalog } from './catalog'
 import { ACTIVATOR_TOOL_NAME, SETTINGS_REMOTE_NAMESPACE } from './constants'
 import { DEFAULT_POLICY } from './shared'
 
 const REMOTE_METHODS = '@deepseek-ai/dsh-typert-protocol/remote-methods'
+
+interface LlmProviderListLike {
+  listProviders?: () => ReadonlyArray<{ id: string, name?: string }>
+}
 
 /**
  * The settings page reads the live tool catalog from here. The catalog is
@@ -38,6 +42,20 @@ export class ToolActivatorRemote {
     return typeof list === 'function' ? list.call(this.ctx.agents) : []
   }
 
+  private providers(): ProviderOption[] {
+    const llm = this.ctx.get('llm') as LlmProviderListLike | undefined
+    const list = llm?.listProviders
+    if (typeof list !== 'function')
+      return []
+    const byId = new Map<string, ProviderOption>()
+    for (const entry of list.call(llm)) {
+      if (typeof entry?.id !== 'string' || entry.id === '')
+        continue
+      byId.set(entry.id, { id: entry.id, name: typeof entry.name === 'string' && entry.name !== '' ? entry.name : entry.id })
+    }
+    return [...byId.values()].sort((left, right) => left.id.localeCompare(right.id))
+  }
+
   catalog(): ActivationCatalog {
     const policy = this.policy()
     const activator: ToolSchema | undefined = this.schemas().find(schema => schema.name === ACTIVATOR_TOOL_NAME)
@@ -46,6 +64,7 @@ export class ToolActivatorRemote {
       basicTools: [...policy.basicTools],
       // Base tools are labelled and sorted first; only the activator stays loaded.
       baseTools: [ACTIVATOR_TOOL_NAME, ...DEFAULT_POLICY.basicTools],
+      bypassProviders: [...policy.bypassProviders],
       entries: [
         {
           identifier: ACTIVATOR_TOOL_NAME,
@@ -67,6 +86,7 @@ export class ToolActivatorRemote {
         tools: [...group.tools],
         sections: [...group.sections],
       })),
+      providers: this.providers(),
       requireApproval: policy.requireApproval,
     }
   }

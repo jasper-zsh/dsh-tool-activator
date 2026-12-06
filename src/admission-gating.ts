@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolCatalogItem } from './types'
+import { ACTIVATOR_TOOL_NAME } from './constants'
 
 /**
  * The host's step admission: the tools one step is allowed to call. Only the
@@ -12,8 +13,14 @@ interface ResolvedToolSetLike {
   view: (scope?: unknown) => ReadonlyMap<string, unknown>
 }
 
+export interface ModelSelectionLike {
+  provider?: string
+  model?: string
+}
+
 interface ToolActivationContextLike {
   agent?: Agent
+  modelSelection?: ModelSelectionLike
 }
 
 /** The tools service as this gate needs it; `resolve` is public since 0.2.2. */
@@ -30,9 +37,10 @@ interface ToolsHost {
  * activation, and the provider's cached prefix with it. `defer` keeps every
  * definition in place and marks the inactive ones `deferLoading`, so the
  * declaration list never changes; the host then makes an entry callable through
- * a mid-conversation `tool_addition` instead.
+ * a mid-conversation `tool_addition` instead. `bypass` passes every other tool
+ * through unmodified and hides `activate_tools` itself for bypassed providers.
  */
-export type AdmissionMode = 'filter' | 'defer'
+export type AdmissionMode = 'filter' | 'defer' | 'bypass'
 
 export interface AdmissionGate {
   /** The tools this agent may call in its next step. */
@@ -56,7 +64,12 @@ export interface AdmissionGate {
    * exist before the first resolution — not after an assembly that would
    * install it.
    */
-  setResolver: (resolve: (agent: Agent) => void | Promise<void>) => void
+  setResolver: (resolve: (agent: Agent, selection?: ModelSelectionLike) => void | Promise<void>) => void
+  /**
+   * Run on every step resolution before reading the gate state so live provider
+   * switches or volatile bypass configuration changes take effect on that step.
+   */
+  setStepResolver: (resolve: (agent: Agent, selection?: ModelSelectionLike) => void | Promise<void>) => void
   /** Forget one agent. */
   forget: (agent: Agent) => void
   /** Put the host's own `resolve` back. */
@@ -79,7 +92,9 @@ export interface ToolHiding {
    */
   sync: (agent: Agent, catalog: readonly ToolCatalogItem[], enabled: ReadonlySet<string>) => HidingResult
   /** Resolve the allow-list for an agent that has none yet. */
-  setGateResolver: (resolve: (agent: Agent) => void | Promise<void>) => void
+  setGateResolver: (resolve: (agent: Agent, selection?: ModelSelectionLike) => void | Promise<void>) => void
+  /** Re-evaluate provider bypass and admission mode on every step resolution. */
+  setStepResolver: (resolve: (agent: Agent, selection?: ModelSelectionLike) => void | Promise<void>) => void
   /** Present this agent's inactive tools in the given mode. */
   setMode: (agent: Agent, mode: AdmissionMode) => void
   /** The names declared without deferral, whatever the session activated. */
@@ -133,7 +148,8 @@ export function installAdmissionGating(tools: unknown): AdmissionGate | undefine
   const allowed = new WeakMap<Agent, ReadonlySet<string>>()
   const modes = new WeakMap<Agent, AdmissionMode>()
   const immediate = new WeakMap<Agent, ReadonlySet<string>>()
-  let resolver: ((agent: Agent) => void | Promise<void>) | undefined
+  let resolver: ((agent: Agent, selection?: ModelSelectionLike) => void | Promise<void>) | undefined
+  let stepResolver: ((agent: Agent, selection?: ModelSelectionLike) => void | Promise<void>) | undefined
 
   const gate: AdmissionGate = {
     get installed() {
@@ -150,6 +166,9 @@ export function installAdmissionGating(tools: unknown): AdmissionGate | undefine
     },
     setResolver(next) {
       resolver = next
+    },
+    setStepResolver(next) {
+      stepResolver = next
     },
     forget(agent) {
       allowed.delete(agent)
@@ -173,13 +192,31 @@ export function installAdmissionGating(tools: unknown): AdmissionGate | undefine
       // The presentation has to be decided before the host derives this step's
       // declarations from it: deciding it one step later would change the head
       // once, which is the whole cost this gate exists to avoid.
-      if (agent !== undefined && !allowed.has(agent) && resolver !== undefined)
-        await resolver(agent)
+      if (agent !== undefined && stepResolver !== undefined)
+        await stepResolver(agent, context.modelSelection)
+      else if (agent !== undefined && !allowed.has(agent) && resolver !== undefined)
+        await resolver(agent, context.modelSelection)
       const toolSet = await original.call(this, context)
+      const mode = agent === undefined ? 'filter' : modes.get(agent) ?? 'filter'
+      if (mode === 'bypass') {
+        return {
+          dispose: () => toolSet.dispose(),
+          view: (scope?: unknown) => {
+            const visible = toolSet.view(scope)
+            if (!visible.has(ACTIVATOR_TOOL_NAME))
+              return visible
+            const passthrough = new Map<string, unknown>()
+            for (const [name, definition] of visible) {
+              if (name !== ACTIVATOR_TOOL_NAME)
+                passthrough.set(name, definition)
+            }
+            return passthrough
+          },
+        }
+      }
       const allow = agent === undefined ? undefined : allowed.get(agent)
       if (allow === undefined)
         return toolSet
-      const mode = agent === undefined ? 'filter' : modes.get(agent) ?? 'filter'
       const kept = agent === undefined ? undefined : immediate.get(agent)
       return {
         dispose: () => toolSet.dispose(),
@@ -238,8 +275,12 @@ export function createToolHiding(ctx: Context): ToolHiding {
     setGateResolver(resolve) {
       gate?.setResolver(resolve)
     },
+    setStepResolver(resolve) {
+      gate?.setStepResolver(resolve)
+    },
     setMode(agent, mode) {
       modes.set(agent, mode)
+      gate?.setMode(agent, mode)
     },
     setImmediate(agent, names) {
       immediate.set(agent, names)

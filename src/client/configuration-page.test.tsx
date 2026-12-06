@@ -13,11 +13,16 @@ const CATALOG: ActivationCatalog = {
   autoGroupMcp: true,
   basicTools: ['read'],
   baseTools: ['read'],
+  bypassProviders: [],
   entries: [
     { identifier: 'mcp.mail', name: 'mail', description: 'mailbox group', tools: ['mcp__mail__send', 'mcp__mail__list'] },
     { identifier: 'read', name: 'read', description: 'Read a file from disk', tools: ['read'] },
   ],
   groups: [],
+  providers: [
+    { id: 'acp-antigravity', name: 'Antigravity · ACP' },
+    { id: 'deepseek', name: 'DeepSeek' },
+  ],
   requireApproval: true,
 }
 
@@ -46,12 +51,14 @@ describe('tool configuration page', () => {
       autoGroupMcp: true,
       baseTools: ['activate_tools', 'read'],
       basicTools: ['read'],
+      bypassProviders: [],
       entries: [
         { identifier: 'activate_tools', name: 'activate_tools', description: 'Enable tools on demand', tools: ['activate_tools'] },
         { identifier: 'read', name: 'read', description: 'Read a file', tools: ['read'] },
         { identifier: 'pwsh', name: 'pwsh', description: 'Run the shell', tools: ['pwsh'] },
       ],
       groups: [],
+      providers: [],
       requireApproval: true,
     }
     const scope = scopeOf({ basicTools: [] })
@@ -74,12 +81,14 @@ describe('tool configuration page', () => {
       autoGroupMcp: true,
       baseTools: ['read'],
       basicTools: ['read', 'mcp__mail__send', 'mcp__mail__list', 'zeta'],
+      bypassProviders: [],
       entries: [
         { identifier: 'zeta', name: 'zeta', description: 'zeta tool', tools: ['zeta'] },
         { identifier: 'read', name: 'read', description: 'Read a file', tools: ['read'] },
         { identifier: 'mcp.mail', name: 'mail', description: 'mailbox group', tools: ['mcp__mail__send', 'mcp__mail__list'] },
       ],
       groups: [],
+      providers: [],
       requireApproval: true,
     }
     renderPage(scopeOf({ basicTools: custom.basicTools }), async () => custom)
@@ -308,5 +317,27 @@ describe('tool configuration page', () => {
     )
     expect(container.querySelector(`.${CLASSES.list}`)).toBeNull()
     expect(container.textContent).toContain('默认只提供基础工具')
+  })
+
+  it('toggles registered providers and manages custom wildcard bypass rules', async () => {
+    const scope = scopeOf({ basicTools: ['read'], bypassProviders: [] })
+    renderPage(scope)
+
+    const acpSwitch = await screen.findByRole('switch', { name: '跳过提供方 acp-antigravity' })
+    expect(acpSwitch.getAttribute('aria-checked')).toBe('false')
+    acpSwitch.click()
+    await waitFor(() => expect(scope.mutate).toHaveBeenCalledWith([{ op: 'set', path: ['bypassProviders'], value: ['acp-antigravity'] }], 3))
+
+    const input = screen.getByPlaceholderText('输入提供方 ID 或前缀通配，例如 acp-*')
+    fireEvent.change(input, { target: { value: 'invalid space' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加跳过规则' }))
+    expect(screen.getByRole('alert').textContent).toContain('提供方规则')
+
+    fireEvent.change(input, { target: { value: 'acp-*' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加跳过规则' }))
+    await waitFor(() => expect(scope.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['bypassProviders'], value: ['acp-antigravity', 'acp-*'] }], 3))
+
+    fireEvent.click(screen.getByRole('button', { name: '移除 acp-*' }))
+    await waitFor(() => expect(scope.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['bypassProviders'], value: ['acp-antigravity'] }], 3))
   })
 })

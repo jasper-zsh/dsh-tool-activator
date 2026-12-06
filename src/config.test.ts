@@ -1,6 +1,7 @@
 import type { ToolGroup, ToolPolicy } from './shared'
 import { describe, expect, it } from 'vitest'
 import { Config, validatePolicy } from './config'
+import { isProviderBypassed, matchesProviderPattern } from './shared'
 
 function parse(value: unknown): ToolPolicy {
   return Config(value as Parameters<typeof Config>[0]).get()
@@ -9,6 +10,7 @@ function parse(value: unknown): ToolPolicy {
 function policy(groups: readonly ToolGroup[]): ToolPolicy {
   return {
     basicTools: ['read'],
+    bypassProviders: [],
     requireApproval: true,
     autoGroupMcp: true,
     groups,
@@ -26,6 +28,7 @@ describe('config', () => {
 
     expect(result.get()).toEqual({
       basicTools: ['read', 'glob', 'grep', 'write', 'edit', 'skill', 'ask_user_question', 'todo_write'],
+      bypassProviders: [],
       requireApproval: true,
       autoGroupMcp: true,
       groups: [],
@@ -37,6 +40,7 @@ describe('config', () => {
   it('preserves explicit false values and empty basic lists', () => {
     expect(parse({ basicTools: [], requireApproval: false, autoGroupMcp: false })).toEqual({
       basicTools: [],
+      bypassProviders: [],
       requireApproval: false,
       autoGroupMcp: false,
       groups: [],
@@ -51,6 +55,7 @@ describe('config', () => {
       sectionTools: { 'plugin:files': ['mcp__files__read'], 'tool:none': [] },
     })).toEqual({
       basicTools: ['read', 'read'],
+      bypassProviders: [],
       requireApproval: true,
       autoGroupMcp: true,
       groups: [{ identifier: 'plugin.files-2', name: '', description: '', tools: ['mcp__files__read', 'not_in_current_scope'], sections: [] }],
@@ -68,10 +73,24 @@ describe('config', () => {
     { requireApproval: 1 },
     { autoGroupMcp: 'false' },
     { basicTools: 'read' },
+    { bypassProviders: 'acp-*' },
     { groups: 'files' },
     { sectionTools: { 'tool:read': 'read' } },
   ])('rejects invalid configuration field types %j', (input) => {
     expect(() => parse(input)).toThrow()
+  })
+
+  it('accepts exact provider ids and trailing-wildcard prefixes in bypassProviders', () => {
+    expect(parse({ bypassProviders: ['acp-antigravity', 'acp-*', 'openai.v1', '*'] }).bypassProviders).toEqual([
+      'acp-antigravity',
+      'acp-*',
+      'openai.v1',
+      '*',
+    ])
+  })
+
+  it.each(['', 'with space', 'acp/*foo', 'a*b', 'acp:antigravity', '**'])('rejects invalid bypassProviders pattern %j', (pattern) => {
+    expect(() => parse({ bypassProviders: [pattern] })).toThrow()
   })
 
   it.each(['with space', 'server/tool', 'mcp:server', '', '工具'])('rejects invalid actual tool identifiers %j', (name) => {
@@ -110,5 +129,19 @@ describe('validatePolicy', () => {
 
   it('rejects duplicate configured membership rather than silently normalizing configuration', () => {
     expect(() => validatePolicy(policy([group('files', ['read', 'read'])]))).toThrow('Tool read belongs to more than one configured group')
+  })
+})
+
+describe('provider bypass matching', () => {
+  it('matches exact ids, trailing prefix wildcards, and universal wildcard', () => {
+    expect(matchesProviderPattern('acp-antigravity', 'acp-antigravity')).toBe(true)
+    expect(matchesProviderPattern('acp-antigravity', 'acp-*')).toBe(true)
+    expect(matchesProviderPattern('deepseek', 'acp-*')).toBe(false)
+    expect(matchesProviderPattern('deepseek', '*')).toBe(true)
+    expect(matchesProviderPattern(undefined, '*')).toBe(false)
+    expect(matchesProviderPattern('', '*')).toBe(false)
+    expect(isProviderBypassed('acp-claude', ['deepseek', 'acp-*'])).toBe(true)
+    expect(isProviderBypassed('openai', ['deepseek', 'acp-*'])).toBe(false)
+    expect(isProviderBypassed('openai', [])).toBe(false)
   })
 })

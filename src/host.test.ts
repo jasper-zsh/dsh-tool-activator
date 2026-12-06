@@ -883,3 +883,77 @@ describe('per-agent declaration ownership', () => {
     expect(allowed.isError, JSON.stringify(allowed)).toBe(false)
   })
 })
+
+describe('provider bypass', () => {
+  it('passes all non-activator tools through and skips prompt injection and execution guards for bypassed providers', async () => {
+    const { ctx, makeAgent } = await fixture({ policy: { bypassProviders: ['acp-*'] } })
+    const { agent } = await makeAgent('acp-session')
+    agent.options.provider = 'acp-antigravity'
+    agent.options.model = 'gemini-4'
+
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent, agent })
+    const names = assembly.tools.map(tool => tool.name)
+    expect(names).toContain('read')
+    expect(names).toContain(DISCOVERABLE_TOOL)
+    expect(names).not.toContain('activate_tools')
+
+    const text = renderPrompt(assembly) + renderContextSnapshot(assembly)
+    expect(text).not.toContain('# Tools Activator')
+    expect(text).not.toContain('<available_tools')
+    expect(text).toContain(DISCOVERABLE_GUIDE)
+
+    const ran = await call(ctx, agent, DISCOVERABLE_TOOL, { path: 'bypassed.ps1' })
+    expect(ran.isError, JSON.stringify(ran)).toBe(false)
+  })
+
+  it('switches cleanly between active and bypassed providers within the same session', async () => {
+    const { ctx, makeAgent } = await fixture({ policy: { bypassProviders: ['acp-*'] } })
+    cleanups.push(ctx.provide('llm', {
+      listProviders: () => [
+        { id: 'deepseek', name: 'DeepSeek' },
+        { id: 'acp-antigravity', name: 'Antigravity · ACP' },
+      ],
+      resolveModelInfo: async (provider: string) => provider === 'deepseek' ? { toolUpdate: 'addition-only' } : {},
+    }))
+    const { agent, events } = await makeAgent('mid-session-switch')
+
+    const step1 = await ctx.systemPrompt.assemble({
+      scope: agent,
+      agent,
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+    } as Parameters<typeof ctx.systemPrompt.assemble>[0])
+    expect(step1.tools.map(tool => tool.name)).toContain('activate_tools')
+    expect(renderContextSnapshot(step1)).toContain('<available_tools')
+    const blockedOnNative = await call(ctx, agent, DISCOVERABLE_TOOL, { path: 'native.ps1' })
+    expect(blockedOnNative.isError).toBe(true)
+
+    const step2 = await ctx.systemPrompt.assemble({
+      scope: agent,
+      agent,
+      modelSelection: { provider: 'acp-antigravity', model: 'gemini-4' },
+    } as Parameters<typeof ctx.systemPrompt.assemble>[0])
+    expect(step2.tools.map(tool => tool.name)).toContain(DISCOVERABLE_TOOL)
+    expect(step2.tools.map(tool => tool.name)).not.toContain('activate_tools')
+    expect(renderContextSnapshot(step2)).not.toContain('<available_tools')
+    agent.session.append('step/start', { turn: 1, step: 2 })
+    expect(events.filter(event => event.type === 'developer/message')).toHaveLength(0)
+
+    const allowedOnAcp = await call(ctx, agent, DISCOVERABLE_TOOL, { path: 'acp.ps1' })
+    expect(allowedOnAcp.isError, JSON.stringify(allowedOnAcp)).toBe(false)
+
+    const step3 = await ctx.systemPrompt.assemble({
+      scope: agent,
+      agent,
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+    } as Parameters<typeof ctx.systemPrompt.assemble>[0])
+    expect(step3.tools.map(tool => tool.name)).toContain('activate_tools')
+    expect(renderContextSnapshot(step3)).toContain('<available_tools')
+
+    const remote = ctx.get('toolActivator') as { catalog: () => { bypassProviders: string[], providers: Array<{ id: string, name: string }> } }
+    expect(remote.catalog().bypassProviders).toEqual(['acp-*'])
+    expect(remote.catalog().providers).toEqual([
+      { id: 'acp-antigravity', name: 'Antigravity · ACP' },
+      { id: 'deepseek', name: 'DeepSeek' },
+    ])
+  })
+})

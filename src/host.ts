@@ -7,6 +7,7 @@ import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session
 import type { SkillDefinition, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import type { ToolExecution, ToolExecutionResult, ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
+import type { ModelSelectionLike } from './admission-gating'
 import type { ToolActivatorConfig } from './config'
 import type { ToolPolicy } from './shared'
 import type { ActivateToolsParams, ActivationEnvelope, ActivationHistory, ActivationReceipt, ActivationResult, AssembledPrompt, ToolCatalogItem } from './types'
@@ -21,6 +22,7 @@ import { filterPromptAssembly, immediateToolNames } from './prompt'
 import { provideToolActivatorRemote } from './remote'
 import { ActivatorExecutionRuntime } from './runtime'
 import { loadToolSdkRenderers } from './sdk-render'
+import { isProviderBypassed } from './shared'
 import { createActivatorTool } from './tool'
 import './session-projection'
 
@@ -125,12 +127,15 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
    */
   const gateState = new WeakMap<Agent, { managed: ReadonlySet<string>, enabled: ReadonlySet<string> }>()
   /**
-   * Whether this agent's route can load a deferred declaration mid-conversation.
-   * `undefined` until the model catalogue answers; the first step then falls back
-   * to the filtered presentation, which is the only shape that hides anything on
-   * a route that cannot carry an update.
+   * Whether each route (`provider\0model`) can load a deferred declaration mid-conversation.
+   * Keyed per route rather than per agent so switching providers mid-session re-evaluates
+   * the active route's capability on the very next step.
    */
-  const routeUpdates = new WeakMap<Agent, boolean>()
+  const routeUpdates = new Map<string, boolean>()
+  /** Whether the agent's currently active step is running in `defer` mode. */
+  const activeRouteUpdates = new WeakMap<Agent, boolean>()
+  /** Whether the agent's currently active step is bypassed via `bypassProviders`. */
+  const bypassedAgents = new WeakMap<Agent, boolean>()
   /**
    * The agent each assembled session belongs to. `step/start` is the one moment a
    * deferred activation can be announced: the step is open, the request has not
@@ -171,6 +176,21 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     return merged
   }
 
+  function selectionOf(agent: Agent, explicit?: ModelSelectionLike): ModelSelectionLike {
+    const route = agent.session.requestContext()
+    return {
+      provider: explicit?.provider ?? agent.options.provider ?? route?.provider,
+      model: explicit?.model ?? agent.options.model ?? route?.model,
+    }
+  }
+
+  function applyBypass(agent: Agent): void {
+    bypassedAgents.set(agent, true)
+    activeRouteUpdates.set(agent, false)
+    gateState.delete(agent)
+    hiding.setMode(agent, 'bypass')
+  }
+
   /**
    * Whether this route reads tool declarations that change mid-conversation.
    *
@@ -180,12 +200,14 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
    * the filtered presentation, which is the only shape that withholds a schema
    * there.
    */
-  async function routeSupportsUpdates(agent: Agent): Promise<boolean> {
-    const known = routeUpdates.get(agent)
-    if (known !== undefined)
-      return known
-    const supported = await supportsToolAdditions(agent)
-    routeUpdates.set(agent, supported)
+  async function routeSupportsUpdates(agent: Agent, explicit?: ModelSelectionLike): Promise<boolean> {
+    const selection = selectionOf(agent, explicit)
+    const key = selection.provider && selection.model ? `${selection.provider}\0${selection.model}` : undefined
+    const known = key === undefined ? undefined : routeUpdates.get(key)
+    const supported = known ?? await supportsToolAdditions(selection)
+    if (key !== undefined && known === undefined)
+      routeUpdates.set(key, supported)
+    activeRouteUpdates.set(agent, supported)
     hiding.setMode(agent, supported && hiding.installed ? 'defer' : 'filter')
     return supported
   }
@@ -194,19 +216,23 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
   // scope-less probe shared one global flag between sessions, so one host could
   // freeze another session's gate at the wrong answer.
   const declarationsOwned = new WeakMap<Agent, boolean>()
-  // A step resolves its tool set BEFORE it assembles, so an agent that already
-  // existed when this plugin loaded (a restored session) would spend its first
-  // step with every tool admitted — the assembly hook then narrows them, which is
-  // the one-step-late "tools added, then removed" flicker. Resolving the
-  // allow-list inside the admission instead makes the first resolution correct no
-  // matter who created the agent or when this plugin loaded.
-  hiding.setGateResolver(async (agent) => {
+  // A step resolves its tool set BEFORE it assembles, so evaluating provider
+  // bypass and the allow-list on every step resolution makes both first steps
+  // (including restored sessions) and mid-session model switches take effect
+  // immediately without one-step-late flicker.
+  hiding.setStepResolver(async (agent, explicitSelection) => {
     const policy = policySnapshot()
+    const selection = selectionOf(agent, explicitSelection)
+    if (isProviderBypassed(selection.provider, policy.bypassProviders)) {
+      applyBypass(agent)
+      return
+    }
+    bypassedAgents.set(agent, false)
     const catalog = catalogOf(agent, policy)
     // The route decides the presentation, and the admission awaits it: a step
     // that resolved before the capability was known would declare a filtered head
     // and then switch, which is exactly the one change this gate must not make.
-    await routeSupportsUpdates(agent)
+    await routeSupportsUpdates(agent, selection)
     applyHiding(agent, catalog, enabledToolNames(catalog, policy, activatedHistoryOf(agent).activatedToolIds), policy, declarationsOwned.get(agent) !== true)
   })
   // A deferred declaration is only offered to the model once its activation
@@ -214,7 +240,7 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
   // the head stable — so execution is where an inactive tool has to be refused.
   ctx.effect(() => ctx.tools.guard((exec) => {
     const agent = exec.agent
-    if (agent === undefined)
+    if (agent === undefined || bypassedAgents.get(agent) === true)
       return undefined
     const state = gateState.get(agent)
     if (state === undefined || !state.managed.has(exec.name) || state.enabled.has(exec.name))
@@ -277,6 +303,19 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     // declarations; newer hosts merge the provider-owned schemas afterwards.
     const ownsDeclarations = Array.isArray((assembly as AssembledPrompt).tools)
     declarationsOwned.set(agent, ownsDeclarations)
+    const selection = selectionOf(agent, (context as { modelSelection?: ModelSelectionLike }).modelSelection)
+    if (isProviderBypassed(selection.provider, policy.bypassProviders)) {
+      applyBypass(agent)
+      if (ownsDeclarations) {
+        const declarations = (assembly as AssembledPrompt).tools ?? []
+        return {
+          ...assembly,
+          tools: declarations.filter(entry => entry.name !== ACTIVATOR_TOOL_NAME),
+        }
+      }
+      return assembly
+    }
+    bypassedAgents.set(agent, false)
     const catalog = catalogOf(agent, policy)
     const history = historyOf(agent)
     const computed = enabledToolNames(catalog, policy, history.activatedToolIds)
@@ -292,7 +331,7 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     // The route decides how an inactive tool leaves the model's face, and the
     // decision has to be made before the gate presents this step: the head only
     // stays stable when every declaration can be deferred instead of dropped.
-    const appending = await routeSupportsUpdates(agent)
+    const appending = await routeSupportsUpdates(agent, selection)
     // On a host that owns the declarations the gate is what presents an inactive
     // tool, so the prompt reads exactly what the gate presents; a host that still
     // hands over the declarations filters them here instead.
@@ -331,6 +370,8 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     return undefined
   })
   ctx.on('agent/disposed', ({ agent }) => {
+    bypassedAgents.delete(agent)
+    activeRouteUpdates.delete(agent)
     hiding.forget(agent)
     clearAgent(agent)
   })
@@ -345,7 +386,7 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     if (event.type === 'step/start') {
       const agent = sessionAgents.get(session)
       const gate = agent === undefined ? undefined : gateState.get(agent)
-      if (agent !== undefined && gate !== undefined && routeUpdates.get(agent) === true)
+      if (agent !== undefined && bypassedAgents.get(agent) !== true && gate !== undefined && activeRouteUpdates.get(agent) === true)
         announce(agent, gate.enabled, policySnapshot())
     }
     if (event.type !== 'turn/end')
@@ -378,13 +419,8 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
    * list: deferring there would either leak every hidden schema or hide a tool
    * the model can never load.
    */
-  async function supportsToolAdditions(agent: Agent): Promise<boolean> {
-    // Options are known before the first request; the logged request context
-    // only appears after it, and the very first request must already carry the
-    // stable declaration list.
-    const route = agent.session.requestContext()
-    const provider = agent.options.provider ?? route?.provider
-    const model = agent.options.model ?? route?.model
+  async function supportsToolAdditions(selection: ModelSelectionLike): Promise<boolean> {
+    const { provider, model } = selection
     const llm = ctx.get('llm')
     if (!provider || !model || !llm)
       return false

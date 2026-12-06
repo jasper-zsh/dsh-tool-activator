@@ -88,6 +88,8 @@
 
 **常规**区两个开关：`requireApproval`（非完全权限时激活前请求确认，缺少审批服务时直接拒绝；完全权限 `danger-full-access` 时无需确认，即使审批策略为 `never`）与 `autoGroupMcp`（按 `mcp__server__tool` 前缀聚合同一 MCP 服务）
 
+**按模型提供方跳过**区对应 `bypassProviders`（默认 `[]`）：支持勾选当前已注册的 model provider ID，或添加后缀通配前缀规则（如 `acp-*`）。当会话当前步命中的 `modelSelection.provider` 匹配其中任一规则时，本插件自动旁路——不隐藏工具、不标记 `deferLoading`、不注入 `# Tools Activator` / `<available_tools>`、不拦截工具执行，同时隐藏 `activate_tools` 自身（适合本身具备原生工具懒加载能力的外部 ACP Agent）；同一会话内切换回未命中提供方时立即恢复按需激活。
+
 **工具分组**区是结构化编辑器：每个分组有标识符、名称、说明、工具勾选（只能从当前目录里的真实工具中选）和说明节绑定，支持增删；留空则每个工具各自成为条目。新增分组先作为本地草稿存在，标识符合法且唯一、并至少选中一个工具后才会写入配置，卡片上会提示还缺哪一项。`sectionTools` 仍留在 schema 里（进阶用法：说明节到工具名的依赖映射），但不再出现在表单中。
 
 ---
