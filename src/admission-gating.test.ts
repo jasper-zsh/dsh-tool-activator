@@ -9,6 +9,7 @@ interface FakeToolSet {
 
 interface FakeContext {
   agent?: Agent
+  modelSelection?: { provider?: string, model?: string }
 }
 
 /**
@@ -220,5 +221,43 @@ describe('installAdmissionGating', () => {
 
   it('fails closed when the host exposes no admission', () => {
     expect(installAdmissionGating({ register: () => () => { } })).toBeUndefined()
+  })
+
+  it('passes every non-activator tool through unmodified in bypass mode and omits activate_tools', async () => {
+    const tools = new FakeTools()
+    tools.extra = ['activate_tools', 'mcp__runpod__list_pods']
+    const gate = installAdmissionGating(tools)!
+    const owner = agent('bypassed')
+    gate.setMode(owner, 'bypass')
+
+    const view = (await tools.resolve({ agent: owner })).view(owner) as ReadonlyMap<string, { name: string, deferLoading?: true }>
+    expect([...view.keys()]).toEqual(['read', 'bash', 'ast_grep', 'write', 'mcp__runpod__list_pods'])
+    expect(view.get('bash')?.deferLoading).toBeUndefined()
+    expect(view.get('mcp__runpod__list_pods')?.deferLoading).toBeUndefined()
+  })
+
+  it('re-evaluates provider switches on every step via setStepResolver', async () => {
+    const tools = new FakeTools()
+    tools.extra = ['activate_tools']
+    const gate = installAdmissionGating(tools)!
+    const owner = agent('switcher')
+    gate.setStepResolver((target, selection) => {
+      if (selection?.provider?.startsWith('acp-')) {
+        gate.setMode(target, 'bypass')
+      }
+      else {
+        gate.setMode(target, 'filter')
+        gate.setAllowed(target, new Set(['read', 'activate_tools']))
+      }
+    })
+
+    const nativeStep = (await tools.resolve({ agent: owner, modelSelection: { provider: 'deepseek', model: 'deepseek-chat' } })).view(owner)
+    expect([...nativeStep.keys()]).toEqual(['read', 'activate_tools'])
+
+    const acpStep = (await tools.resolve({ agent: owner, modelSelection: { provider: 'acp-antigravity', model: 'gemini' } })).view(owner)
+    expect([...acpStep.keys()]).toEqual(['read', 'bash', 'ast_grep', 'write'])
+
+    const backToNative = (await tools.resolve({ agent: owner, modelSelection: { provider: 'deepseek', model: 'deepseek-chat' } })).view(owner)
+    expect([...backToNative.keys()]).toEqual(['read', 'activate_tools'])
   })
 })

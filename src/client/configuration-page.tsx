@@ -7,6 +7,7 @@ import { CLASSES } from './constants'
 import { groupsArePersistable } from './groups'
 import { GroupsEditor } from './groups-editor'
 import { ToolActivatorSwitch, ToolActivatorTag, ToolActivatorTooltip } from './primitives'
+import { ProviderBypassEditor } from './provider-bypass-editor'
 
 interface SettingRowProps {
   checked: boolean
@@ -73,6 +74,7 @@ function isBaseTool(entry: ActivationCatalogEntry, baseTools: readonly string[])
 
 export function ToolActivatorConfiguration({ view, configScope, loadToolCatalog }: ToolActivatorConfigurationProps): ReactElement | null {
   const [basicTools, setBasicTools] = useState<string[]>(() => readList(configScope, 'basicTools') ?? [])
+  const [bypassProviders, setBypassProviders] = useState<string[] | undefined>(() => readList(configScope, 'bypassProviders'))
   const [flags, setFlags] = useState(() => ({
     requireApproval: readFlag(configScope, 'requireApproval'),
     autoGroupMcp: readFlag(configScope, 'autoGroupMcp'),
@@ -96,6 +98,7 @@ export function ToolActivatorConfiguration({ view, configScope, loadToolCatalog 
   useEffect(() => {
     const sync = (): void => {
       setBasicTools(readList(configScope, 'basicTools') ?? [])
+      setBypassProviders(readList(configScope, 'bypassProviders'))
       setFlags({
         requireApproval: readFlag(configScope, 'requireApproval'),
         autoGroupMcp: readFlag(configScope, 'autoGroupMcp'),
@@ -169,6 +172,10 @@ export function ToolActivatorConfiguration({ view, configScope, loadToolCatalog 
   )
   const requireApproval = flags.requireApproval ?? catalog?.requireApproval ?? true
   const autoGroupMcp = flags.autoGroupMcp ?? catalog?.autoGroupMcp ?? true
+  const bypassPatterns = useMemo(
+    () => bypassProviders ?? catalog?.bypassProviders ?? [],
+    [bypassProviders, catalog],
+  )
 
   const partition = useMemo(() => {
     const entries = catalog?.entries ?? []
@@ -201,6 +208,12 @@ export function ToolActivatorConfiguration({ view, configScope, loadToolCatalog 
     setFlags({ ...flags, [field]: next })
     await write(field, next, () => setFlags(previous))
   }, [flags, write])
+
+  const applyBypassProviders = useCallback(async (next: string[]): Promise<void> => {
+    const previous = bypassPatterns
+    setBypassProviders(next)
+    await write('bypassProviders', next, () => setBypassProviders(previous))
+  }, [bypassPatterns, write])
 
   const applyGroups = useCallback(async (next: ToolGroupDraft[]): Promise<void> => {
     const previous = groupsForEditor
@@ -281,6 +294,16 @@ export function ToolActivatorConfiguration({ view, configScope, loadToolCatalog 
                     onChange={next => void setFlag('autoGroupMcp', next)}
                   />
                 </ul>
+              </section>
+              <section className={CLASSES.section}>
+                <h4 className={CLASSES.sectionTitle}>按模型提供方跳过</h4>
+                <p className={CLASSES.help}>命中以下模型提供方时跳过按需激活，直接透传全部工具（适合自带工具懒加载的外部 Agent，如 ACP）；支持精确 ID 或前缀通配（如 acp-*）。</p>
+                <ProviderBypassEditor
+                  disabled={busy}
+                  onChange={next => void applyBypassProviders(next)}
+                  patterns={bypassPatterns}
+                  providers={catalog.providers ?? []}
+                />
               </section>
               <section className={CLASSES.section}>
                 <h4 className={CLASSES.sectionTitle}>{`默认激活工具（${partition.active.length} 个）`}</h4>

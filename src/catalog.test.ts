@@ -6,6 +6,7 @@ import { availableToolsForDiscovery, buildToolCatalog, enabledToolNames, section
 function policy(overrides: Partial<ToolPolicy> = {}): ToolPolicy {
   return {
     basicTools: ['read'],
+    bypassProviders: [],
     requireApproval: true,
     autoGroupMcp: true,
     groups: [],

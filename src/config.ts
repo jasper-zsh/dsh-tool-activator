@@ -1,12 +1,14 @@
 import type { ToolPolicy } from './shared'
 import Schema from '@deepseek-ai/schemastery'
-import { DEFAULT_POLICY } from './shared'
+import { DEFAULT_POLICY, PROVIDER_PATTERN_RE } from './shared'
 
 const identifier = Schema.string().pattern(/^[\w.-]+$/u).required()
 const toolNames = Schema.array(identifier).default([])
+const providerPattern = Schema.string().pattern(PROVIDER_PATTERN_RE).required()
 
 export const Config = Schema.object({
   basicTools: toolNames.default([...DEFAULT_POLICY.basicTools]).description('默认加载的真实工具名称'),
+  bypassProviders: Schema.array(providerPattern).default([...DEFAULT_POLICY.bypassProviders]).description('跳过按需激活的模型提供方（支持精确 ID 或前缀通配如 acp-*）'),
   requireApproval: Schema.boolean().default(DEFAULT_POLICY.requireApproval).description('非完全权限时激活前请求用户确认；缺少审批服务时拒绝'),
   autoGroupMcp: Schema.boolean().default(DEFAULT_POLICY.autoGroupMcp).description('按公开 mcp__server__tool 名称聚合同一 MCP 服务'),
   groups: Schema.array(Schema.object({

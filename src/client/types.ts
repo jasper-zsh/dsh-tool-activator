@@ -1,5 +1,5 @@
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
-import type { ActivationCatalog } from '../types'
+import type { ActivationCatalog, ProviderOption } from '../types'
 
 export interface ConfigurationOp {
   op: 'set'
@@ -47,4 +47,11 @@ export interface GroupsEditorProps {
   /** Every tool name the catalog knows, so a group can only reference real tools. */
   toolNames: readonly string[]
   onChange: (next: ToolGroupDraft[]) => void
+}
+
+export interface ProviderBypassEditorProps {
+  disabled?: boolean
+  patterns: readonly string[]
+  providers: readonly ProviderOption[]
+  onChange: (next: string[]) => void
 }

@@ -132,11 +132,18 @@ export interface ActivationCatalogEntry {
   tools: string[]
 }
 
+export interface ProviderOption {
+  id: string
+  name: string
+}
+
 export interface ActivationCatalog {
   autoGroupMcp: boolean
   basicTools: string[]
   baseTools: string[]
+  bypassProviders: string[]
   entries: ActivationCatalogEntry[]
   groups: ToolGroup[]
+  providers: ProviderOption[]
   requireApproval: boolean
 }
